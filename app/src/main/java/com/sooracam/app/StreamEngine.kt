@@ -57,20 +57,28 @@ class StreamEngine(private val onStatus: (String) -> Unit, private val onStats: 
     }
 
     private fun acceptLoop() {
-        try { server = ServerSocket(port) } catch (e: Exception) { onStatus("Cannot listen on $port: ${e.message}"); running.set(false); return }
+        // Auto-recovery: if the listening socket fails (Wi-Fi change, etc.) it is re-created until stopped.
         while (running.get()) {
-            val s: Socket = try { server!!.accept() } catch (_: Exception) { break }
-            if (chan != null) { s.close(); continue }       // single session only
-            if (failedAttempts >= 5) { s.close(); onStatus("Too many failed pairings - regenerate the token"); continue }
-            s.tcpNoDelay = true; s.soTimeout = 8000
-            Thread { session(s) }.apply { isDaemon = true; start() }
+            try { server = ServerSocket().apply { reuseAddress = true; bind(java.net.InetSocketAddress(port)) } }
+            catch (e: Exception) { onStatus("Cannot listen on $port (${e.message}) - retrying"); try { Thread.sleep(2000) } catch (_: Exception) {}; continue }
+            while (running.get()) {
+                val s: Socket = try { server!!.accept() } catch (_: Exception) { break }
+                if (chan != null) { s.close(); continue }       // single session only
+                if (failedAttempts >= 5) { s.close(); onStatus("Too many failed pairings - tap New pairing token"); continue }
+                s.tcpNoDelay = true; s.soTimeout = 8000
+                Thread { session(s) }.apply { isDaemon = true; start() }
+            }
+            try { server?.close() } catch (_: Exception) {}
+            if (running.get()) { onStatus("Listener restarted"); try { Thread.sleep(1000) } catch (_: Exception) {} }
         }
     }
+
+    fun sendInfo(kv: String) { try { chan?.send(MsgType.INFO, epochMicros(), kv.toByteArray()) } catch (_: Exception) {} }
 
     private fun session(s: Socket) {
         val ch = try { SecureChannel.accept(s, token) { tokenValid } } catch (e: Exception) { s.close(); null }
         if (ch == null) { failedAttempts++; onStatus(if (!tokenValid) "Rejected: token expired" else "Rejected: wrong token"); return }
-        s.soTimeout = 0; chan = ch; failedAttempts = 0
+        s.soTimeout = 7000; chan = ch; failedAttempts = 0
         onStatus("Receiver connected (encrypted)")
         startAudio()
         try {

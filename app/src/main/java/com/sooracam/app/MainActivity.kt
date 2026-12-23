@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.*
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -32,6 +33,7 @@ class MainActivity : AppCompatActivity() {
     private var provider: ProcessCameraProvider? = null
     private var useFront = false; private var hd1080 = false
     private var streaming = false
+    private var camPaused = false
     private val engine by lazy { StreamEngine({ s -> runOnUiThread { statusTv.text = s; refreshPairing() } }, { st -> runOnUiThread { showStats(st) } }) }
 
     override fun onCreate(b: Bundle?) {
@@ -48,7 +50,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildUi() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.parseColor("#121216")) }
-        preview = PreviewView(this).apply { layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT) }
+        preview = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FIT_CENTER; layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT) }
         overlayInfo = TextView(this).apply { textSize = 14f; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#99000000")); setPadding(20, 12, 20, 12) }
         val flip = Button(this).apply { text = "Switch camera"; isAllCaps = false; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#CC2E2E3C")); setOnClickListener { useFront = !useFront; bindCamera() } }
         val previewBox = FrameLayout(this).apply {
@@ -64,6 +66,11 @@ class MainActivity : AppCompatActivity() {
         startBtn = btn("Start streaming") { toggle() }
         val camRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         camRow.addView(btn("Switch camera") { useFront = !useFront; bindCamera() })
+        camRow.addView(btn("Pause camera") {
+            camPaused = !camPaused
+            (camRow.getChildAt(1) as Button).text = if (camPaused) "Resume camera" else "Pause camera"
+            if (camPaused) { provider?.unbindAll(); engine.sendInfo("camera=paused") } else { bindCamera(); engine.sendInfo("camera=on") }
+        })
         camRow.addView(btn("720p/1080p") { hd1080 = !hd1080; Toast.makeText(this, if (hd1080) "1080p requested" else "720p requested", Toast.LENGTH_SHORT).show(); bindCamera() })
         val micRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         micRow.addView(btn("Mute mic") { engine.micMuted = !engine.micMuted; (micRow.getChildAt(0) as Button).text = if (engine.micMuted) "Unmute mic" else "Mute mic" })
@@ -84,11 +91,12 @@ class MainActivity : AppCompatActivity() {
     override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) { super.onRequestPermissionsResult(c, p, r); if (c == 2) { if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) bindCamera(); return }; if (r.isNotEmpty() && r.all { it == PackageManager.PERMISSION_GRANTED }) toggle() else Toast.makeText(this, "Camera and microphone permission are required", Toast.LENGTH_LONG).show() }
 
     private fun bindCamera() {
+        if (camPaused) return
         val f = ProcessCameraProvider.getInstance(this)
         f.addListener({
             val p = f.get(); provider = p; p.unbindAll()
             val size = if (hd1080) Size(1920, 1080) else Size(1280, 720)
-            val rs = ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy(size, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build()
+            val rs = ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY).setResolutionStrategy(ResolutionStrategy(size, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build()
             val pv = Preview.Builder().setResolutionSelector(rs).build().also { it.setSurfaceProvider(preview.surfaceProvider) }
             val an = ImageAnalysis.Builder().setResolutionSelector(rs).setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888).build()
             an.setAnalyzer(analysisExec) { engine.onCameraFrame(it) }
