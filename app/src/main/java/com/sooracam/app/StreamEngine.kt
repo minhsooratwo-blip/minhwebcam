@@ -44,7 +44,7 @@ class StreamEngine(private val onStatus: (String) -> Unit, private val onStats: 
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
-        regenerateToken()
+        if (!tokenValid) regenerateToken()
         Thread { acceptLoop() }.apply { isDaemon = true; start() }
         Thread { statsLoop() }.apply { isDaemon = true; start() }
         onStatus("Waiting for Windows to connect on port $port")

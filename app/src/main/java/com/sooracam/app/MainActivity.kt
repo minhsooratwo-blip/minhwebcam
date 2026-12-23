@@ -27,6 +27,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var preview: PreviewView
     private lateinit var statusTv: TextView; private lateinit var statsTv: TextView; private lateinit var pairTv: TextView; private lateinit var warnTv: TextView; private lateinit var diagTv: TextView
     private lateinit var startBtn: Button
+    private lateinit var overlayInfo: TextView
     private val analysisExec = Executors.newSingleThreadExecutor()
     private var provider: ProcessCameraProvider? = null
     private var useFront = false; private var hd1080 = false
@@ -37,6 +38,9 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(b)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         buildUi()
+        val h = android.os.Handler(mainLooper); h.post(object : Runnable { override fun run() { refreshPairing(); h.postDelayed(this, 1000) } })
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) bindCamera()
+        else ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), 2)
     }
 
     private fun tv(size: Float, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply { textSize = size; setTextColor(color); if (bold) setTypeface(null, Typeface.BOLD); setPadding(0, 4, 0, 4) }
@@ -44,32 +48,40 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildUi() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.parseColor("#121216")) }
-        preview = PreviewView(this).apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.2f) }
-        val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 16, 24, 16); layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f) }
-        val scroll = ScrollView(this).apply { addView(side); layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f) }
+        preview = PreviewView(this).apply { layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT) }
+        overlayInfo = TextView(this).apply { textSize = 14f; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#99000000")); setPadding(20, 12, 20, 12) }
+        val flip = Button(this).apply { text = "Switch camera"; isAllCaps = false; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#CC2E2E3C")); setOnClickListener { useFront = !useFront; bindCamera() } }
+        val previewBox = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.2f)
+            addView(preview)
+            addView(overlayInfo, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply { setMargins(16, 16, 16, 16) })
+            addView(flip, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply { setMargins(16, 16, 16, 16) })
+        }
+        val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 16, 24, 16) }
+        val scroll = ScrollView(this).apply { isFillViewport = true; addView(side, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)); layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f) }
         statusTv = tv(15f, Color.parseColor("#7CE3A1"), true).apply { text = "Idle" }
         statsTv = tv(13f, Color.LTGRAY); warnTv = tv(13f, Color.parseColor("#FFB454")); pairTv = tv(14f); diagTv = tv(12f, Color.GRAY)
         startBtn = btn("Start streaming") { toggle() }
         val camRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        camRow.addView(btn("Flip camera") { useFront = !useFront; if (streaming) bindCamera() })
-        camRow.addView(btn("720p/1080p") { hd1080 = !hd1080; Toast.makeText(this, if (hd1080) "1080p requested" else "720p requested", Toast.LENGTH_SHORT).show(); if (streaming) bindCamera() })
+        camRow.addView(btn("Switch camera") { useFront = !useFront; bindCamera() })
+        camRow.addView(btn("720p/1080p") { hd1080 = !hd1080; Toast.makeText(this, if (hd1080) "1080p requested" else "720p requested", Toast.LENGTH_SHORT).show(); bindCamera() })
         val micRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         micRow.addView(btn("Mute mic") { engine.micMuted = !engine.micMuted; (micRow.getChildAt(0) as Button).text = if (engine.micMuted) "Unmute mic" else "Mute mic" })
         val vol = SeekBar(this).apply { max = 200; progress = 100; setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener { override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) { engine.micGain = p / 100f }; override fun onStartTrackingTouch(s: SeekBar?) {}; override fun onStopTrackingTouch(s: SeekBar?) {} }) }
         listOf(tv(20f, Color.WHITE, true).apply { text = "SooraCam" }, statusTv, statsTv, warnTv, startBtn, camRow, micRow, tv(12f, Color.GRAY).apply { text = "Mic volume" }, vol,
             btn("New pairing token") { engine.regenerateToken(); refreshPairing() }, pairTv, btn("Run diagnostics") { runDiagnostics() }, diagTv).forEach { side.addView(it) }
-        root.addView(preview); root.addView(scroll); setContentView(root)
+        root.addView(previewBox); root.addView(scroll); setContentView(root)
         refreshPairing()
     }
 
     private fun toggle() {
-        if (streaming) { engine.stop(); provider?.unbindAll(); streaming = false; startBtn.text = "Start streaming"; return }
+        if (streaming) { engine.stop(); streaming = false; startBtn.text = "Start streaming"; return }
         val need = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
         if (need.any { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }) { ActivityCompat.requestPermissions(this, need, 1); return }
         streaming = true; startBtn.text = "Stop streaming"; engine.start(); bindCamera(); refreshPairing()
     }
 
-    override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) { super.onRequestPermissionsResult(c, p, r); if (r.isNotEmpty() && r.all { it == PackageManager.PERMISSION_GRANTED }) toggle() else Toast.makeText(this, "Camera and microphone permission are required", Toast.LENGTH_LONG).show() }
+    override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) { super.onRequestPermissionsResult(c, p, r); if (c == 2) { if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) bindCamera(); return }; if (r.isNotEmpty() && r.all { it == PackageManager.PERMISSION_GRANTED }) toggle() else Toast.makeText(this, "Camera and microphone permission are required", Toast.LENGTH_LONG).show() }
 
     private fun bindCamera() {
         val f = ProcessCameraProvider.getInstance(this)
@@ -91,7 +103,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshPairing() {
         val left = ((engine.tokenExpiry - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
-        pairTv.text = "Pairing\nIP: ${localIps().joinToString(", ").ifEmpty { "no network" }}\nPort: ${engine.port}\nToken: ${if (streaming) engine.token else "(start streaming)"}\nExpires in: ${if (streaming) "${left / 60}m ${left % 60}s" else "-"}"
+        overlayInfo.text = "CONNECT\nIP: ${localIps().joinToString(", ").ifEmpty { "no network" }}\nPort: ${engine.port}\nToken: ${engine.token}\n" + (if (engine.tokenValid) "Expires in ${left / 60}m ${left % 60}s" else "Token expired - tap New pairing token")
+        pairTv.text = "Pairing\nIP: ${localIps().joinToString(", ").ifEmpty { "no network" }}\nPort: ${engine.port}\nToken: ${engine.token}\nExpires in: ${left / 60}m ${left % 60}s"
     }
 
     private fun showStats(s: LiveStats) {
